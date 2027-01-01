@@ -1,0 +1,55 @@
+{
+  "project_info": {
+    "project_number": "128837262198",
+    "project_id": "elliptical-ally-84flp",
+    "storage_bucket": "elliptical-ally-84flp.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:128837262198:android:179ad07801cb856489b857",
+        "android_client_info": {
+          "package_name": "com.kinpin.messenger"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "128837262198-5ghr128isp6pv6e0qcf9b4o2gaefn48b.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.kinpin.messenger",
+            "certificate_hash": "dad40c3941e34afeb4c9f43c0eb00ddf31bf67aa"
+          }
+        },
+        {
+          "client_id": "128837262198-5gmcqmchipeslmedaa4l7qat6uluum8t.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.kinpin.messenger",
+            "certificate_hash": "540eafbe15c25eb0c205cf120becbef00191e5a9"
+          }
+        },
+        {
+          "client_id": "128837262198-qq8qlsimbf2sqlgbckob7g4tfp6c9ofh.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAmZ4UUfILMcG0MUTU-gVX-hsyCjFyPMZI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "128837262198-qq8qlsimbf2sqlgbckob7g4tfp6c9ofh.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

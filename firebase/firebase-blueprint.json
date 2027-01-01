@@ -1,0 +1,235 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private-to-owner-and-accepted-contacts profile with permanent BBM-style PIN and E2EE public key (no global list).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "pin": { "type": "string", "maxLength": 8, "pattern": "^[A-HJ-NP-Z2-9]{8}$" },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "photoUrl": { "type": "string", "maxLength": 2048 },
+        "bio": { "type": "string", "maxLength": 200 },
+        "statusText": { "type": "string", "maxLength": 160 },
+        "statusEmoji": { "type": "string", "maxLength": 16 },
+        "presence": { "type": "string", "enum": ["ONLINE", "AWAY", "OFFLINE"] },
+        "publicKey": { "type": "string", "maxLength": 512 },
+        "lastSeenAt": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "pin", "displayName", "presence", "publicKey", "lastSeenAt", "createdAt", "updatedAt"]
+    },
+    "ContactEdge": {
+      "title": "ContactEdge",
+      "description": "Owner-only contact edge backed by a canonical ACCEPTED pin_request.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "pin": { "type": "string", "maxLength": 8, "pattern": "^[A-HJ-NP-Z2-9]{8}$" },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "addedAt": { "type": "string" }
+      },
+      "required": ["uid", "pin", "displayName", "addedAt"]
+    },
+    "ChatMemberSummary": {
+      "title": "ChatMemberSummary",
+      "description": "Chat-scoped non-PII member summary and E2EE public key visible only to chat members.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "pin": { "type": "string", "maxLength": 8, "pattern": "^[A-HJ-NP-Z2-9]{8}$" },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "photoUrl": { "type": "string", "maxLength": 2048 },
+        "publicKey": { "type": "string", "maxLength": 512 },
+        "joinedAt": { "type": "string" }
+      },
+      "required": ["uid", "pin", "displayName", "publicKey", "joinedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Owner-only private record binding verified Google email and permanent PIN across reinstalls.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 320 },
+        "pin": { "type": "string", "maxLength": 8, "pattern": "^[A-HJ-NP-Z2-9]{8}$" },
+        "disappearingDefaultSeconds": { "type": "integer" },
+        "readReceiptsEnabled": { "type": "boolean" },
+        "typingIndicatorsEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "email", "pin", "disappearingDefaultSeconds", "readReceiptsEnabled", "typingIndicatorsEnabled", "createdAt", "updatedAt"]
+    },
+    "PinDirectoryEntry": {
+      "title": "PinDirectoryEntry",
+      "description": "Exact-lookup-only permanent PIN reservation preventing duplicates and scraping.",
+      "type": "object",
+      "properties": {
+        "pin": { "type": "string", "maxLength": 8, "pattern": "^[A-HJ-NP-Z2-9]{8}$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "publicKey": { "type": "string", "maxLength": 512 },
+        "photoUrl": { "type": "string", "maxLength": 2048 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["pin", "uid", "displayName", "publicKey", "createdAt"]
+    },
+    "PinRequest": {
+      "title": "PinRequest",
+      "description": "Close-circle friend invite with canonical sorted UID pair document ID.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "fromUid": { "type": "string", "maxLength": 128 },
+        "toUid": { "type": "string", "maxLength": 128 },
+        "fromPin": { "type": "string", "maxLength": 8 },
+        "toPin": { "type": "string", "maxLength": 8 },
+        "fromName": { "type": "string", "maxLength": 80 },
+        "toName": { "type": "string", "maxLength": 80 },
+        "note": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "DECLINED"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "fromUid", "toUid", "fromPin", "toPin", "fromName", "toName", "note", "status", "createdAt", "updatedAt"]
+    },
+    "Chat": {
+      "title": "Chat",
+      "description": "DIRECT (2 accepted contacts) or GROUP (3..8 verified contacts on create) conversation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["DIRECT", "GROUP"] },
+        "title": { "type": "string", "maxLength": 80 },
+        "memberIds": { "type": "array" },
+        "adminIds": { "type": "array" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "lastMessageText": { "type": "string", "maxLength": 240 },
+        "lastMessageSenderId": { "type": "string", "maxLength": 128 },
+        "lastMessageType": { "type": "string", "enum": ["TEXT", "VOICE", "IMAGE", "VIDEO", "FILE", "PING", "SYSTEM"] },
+        "lastMessageAt": { "type": "string" },
+        "disappearingSeconds": { "type": "integer" },
+        "pinnedMessageId": { "type": "string", "maxLength": 128 },
+        "pinnedMessagePreview": { "type": "string", "maxLength": 200 },
+        "typingMap": { "type": "object" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "type", "title", "memberIds", "adminIds", "createdBy", "lastMessageText", "lastMessageSenderId", "lastMessageType", "lastMessageAt", "disappearingSeconds", "typingMap", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Encrypted chat message with reply metadata, reactions, stars, and append-only D/R receipts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "chatId": { "type": "string", "maxLength": 128 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 80 },
+        "type": { "type": "string", "enum": ["TEXT", "VOICE", "IMAGE", "VIDEO", "FILE", "PING", "SYSTEM"] },
+        "body": { "type": "string", "maxLength": 4000 },
+        "ciphertext": { "type": "string", "maxLength": 8000 },
+        "iv": { "type": "string", "maxLength": 128 },
+        "isEncrypted": { "type": "boolean" },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "replyToPreview": { "type": "string", "maxLength": 240 },
+        "mediaUrl": { "type": "string", "maxLength": 2048 },
+        "mediaMimeType": { "type": "string", "maxLength": 120 },
+        "mediaDurationMs": { "type": "integer" },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "fileSizeBytes": { "type": "integer" },
+        "reactions": { "type": "object" },
+        "deliveredTo": { "type": "array" },
+        "readBy": { "type": "array" },
+        "starredBy": { "type": "array" },
+        "isEdited": { "type": "boolean" },
+        "isDeleted": { "type": "boolean" },
+        "expiresAt": { "type": "string", "description": "Required ISO timestamp; 9999-12-31T00:00:00Z sentinel when chat disappearingSeconds == 0." },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "chatId", "senderId", "senderName", "type", "body", "isEncrypted", "reactions", "deliveredTo", "readBy", "starredBy", "isEdited", "isDeleted", "expiresAt", "createdAt", "updatedAt"]
+    },
+    "StatusUpdate": {
+      "title": "StatusUpdate",
+      "description": "Ephemeral 24-hour BBM-style note visible to up to 8 verified close contacts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "ownerName": { "type": "string", "maxLength": 80 },
+        "ownerPin": { "type": "string", "maxLength": 8 },
+        "text": { "type": "string", "maxLength": 280 },
+        "moodEmoji": { "type": "string", "maxLength": 16 },
+        "accentHex": { "type": "string", "maxLength": 16 },
+        "visibleTo": { "type": "array" },
+        "likedBy": { "type": "array" },
+        "createdAt": { "type": "string" },
+        "expiresAt": { "type": "string" }
+      },
+      "required": ["id", "ownerId", "ownerName", "ownerPin", "text", "moodEmoji", "accentHex", "visibleTo", "likedBy", "createdAt", "expiresAt"]
+    },
+    "CallLog": {
+      "title": "CallLog",
+      "description": "Voice or video call log with strict forward-only state machine and callee-only answer/decline.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "callerId": { "type": "string", "maxLength": 128 },
+        "calleeIds": { "type": "array" },
+        "participantIds": { "type": "array" },
+        "callType": { "type": "string", "enum": ["AUDIO", "VIDEO"] },
+        "status": { "type": "string", "enum": ["RINGING", "ACTIVE", "ENDED", "MISSED", "DECLINED"] },
+        "durationSeconds": { "type": "integer" },
+        "answeredAt": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "callerId", "calleeIds", "participantIds", "callType", "status", "durationSeconds", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Owner and accepted contacts only (no global list)."
+    },
+    "/users/{userId}/contacts/{contactUid}": {
+      "schema": "ContactEdge",
+      "description": "Owner-only contact edges backed by ACCEPTED pin_requests."
+    },
+    "/users_private/{userId}": {
+      "schema": "UserPrivate",
+      "description": "Owner-only private profile storing verified email and permanent PIN."
+    },
+    "/pin_directory/{pin}": {
+      "schema": "PinDirectoryEntry",
+      "description": "Exact-lookup-only permanent PIN directory preventing duplicates and scraping."
+    },
+    "/pin_requests/{requestId}": {
+      "schema": "PinRequest",
+      "description": "Canonical sorted UID-pair PIN invite handshakes."
+    },
+    "/chats/{chatId}": {
+      "schema": "Chat",
+      "description": "1:1 and close-circle group chats scoped strictly to verified memberIds."
+    },
+    "/chats/{chatId}/members/{memberUid}": {
+      "schema": "ChatMemberSummary",
+      "description": "Chat-scoped non-PII profiles and E2EE public keys."
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": "Message",
+      "description": "Messages belonging to a chat, with E2EE payload, reactions, and append-only D/R receipts."
+    },
+    "/status_updates/{updateId}": {
+      "schema": "StatusUpdate",
+      "description": "Ephemeral 24h status notes scoped to owner and up to 8 verified close contacts."
+    },
+    "/call_logs/{callId}": {
+      "schema": "CallLog",
+      "description": "Voice/video call signaling and history with forward-only state machine."
+    }
+  }
+}

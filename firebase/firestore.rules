@@ -1,0 +1,830 @@
+rules_version = '2';
+
+// Assumed Data Model (KinPin - close-circle BBM-style E2EE messaging):
+// - /users/{userId}: owner + accepted contacts only; no list; no delete.
+// - /users/{userId}/contacts/{contactUid}: owner-only contact edge backed by canonical ACCEPTED pin_request (batch-safe via getAfter).
+// - /users_private/{userId}: owner-only PII (verified email, permanent pin); no list; no delete.
+// - /pin_directory/{pin}: exact get only; no list; no delete; 1:1 bound to users_private.
+// - /pin_requests/{requestId}: canonical sorted doc ID (minUid_maxUid); create requires PENDING & pin_directory verification;
+//   toUid accepts/declines; either party can transition ACCEPTED -> DECLINED (block); delete allowed only while PENDING.
+// - /chats/{chatId}: new chats are strictly DIRECT (2 members, 2 admins, canonical pair) backed by PENDING/ACCEPTED pin_request
+//   (message-request model; blocked pairs cannot create/update/message). Legacy GROUP update/delete kept only for existing docs.
+// - /chats/{chatId}/members/{memberUid}: chat-scoped non-PII roster & E2EE publicKey bound to pin_directory on both self- and admin-create.
+// - /chats/{chatId}/messages/{messageId}: initial empty receipts/reactions/stars; non-empty ciphertext+iv when encrypted;
+//   append-only deliveredTo/readBy (non-sender only); self-toggle starredBy; self-only bounded reactions; blocked on deleted messages;
+//   unsend requires removing optional payload fields; expiresAt REQUIRED and bounded to disappearingSeconds when > 0;
+//   isEncrypted immutable on edit.
+// - /status_updates/{updateId}: ownerPin verified; expiresAt <= createdAt + 24h & immutable; visibleTo <= 8 verified contacts;
+//   viewers only read unexpired notes; owner cannot self-like via viewer branch; owners can read expired notes for cleanup.
+// - /call_logs/{callId}: callerId not in calleeIds; calleeIds 1..5 verified contacts; participantIds == calleeIds U {callerId};
+//   create requires RINGING & 0s; only callees answer/decline; only caller cancels/marks MISSED; answeredAt recorded on ACTIVE;
+//   durationSeconds strictly bounded by server-elapsed time; delete restricted to terminal states.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isUniqueList(lst) {
+      return lst is list && lst.size() == lst.toSet().size();
+    }
+
+    function isValidPin(pin) {
+      return pin is string && pin.size() == 8 && pin.matches("^[A-HJ-NP-Z2-9]{8}$");
+    }
+
+    function isValidHexColor(hex) {
+      return hex is string && hex.matches("^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$");
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.size() <= 320 && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$");
+    }
+
+    function isValidHttpsUrl(url) {
+      return url is string && url.size() <= 2048 && (url.matches("^https://[^/\\s]+.*") || url == "");
+    }
+
+    function isValidOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidOptHttpsUrl(data, key) {
+      return !(key in data) || isValidHttpsUrl(data[key]);
+    }
+
+    function isValidOptInt(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isCanonicalPair(id, a, b) {
+      return (a < b && id == a + '_' + b) || (b < a && id == b + '_' + a);
+    }
+
+    function isAcceptedContact(a, b) {
+      return (a < b
+          && exists(/databases/$(database)/documents/pin_requests/$(a + '_' + b))
+          && get(/databases/$(database)/documents/pin_requests/$(a + '_' + b)).data.status == 'ACCEPTED')
+        || (b < a
+          && exists(/databases/$(database)/documents/pin_requests/$(b + '_' + a))
+          && get(/databases/$(database)/documents/pin_requests/$(b + '_' + a)).data.status == 'ACCEPTED');
+    }
+
+    function isAcceptedContactAfter(a, b) {
+      return (a < b
+          && existsAfter(/databases/$(database)/documents/pin_requests/$(a + '_' + b))
+          && getAfter(/databases/$(database)/documents/pin_requests/$(a + '_' + b)).data.status == 'ACCEPTED')
+        || (b < a
+          && existsAfter(/databases/$(database)/documents/pin_requests/$(b + '_' + a))
+          && getAfter(/databases/$(database)/documents/pin_requests/$(b + '_' + a)).data.status == 'ACCEPTED');
+    }
+
+    function isContactOrSelfAt(owner, lst, idx) {
+      return lst.size() <= idx || lst[idx] == owner || isAcceptedContact(owner, lst[idx]);
+    }
+
+    function canMessagePair(a, b) {
+      return (a < b
+          && exists(/databases/$(database)/documents/pin_requests/$(a + '_' + b))
+          && get(/databases/$(database)/documents/pin_requests/$(a + '_' + b)).data.status in ['PENDING', 'ACCEPTED'])
+        || (b < a
+          && exists(/databases/$(database)/documents/pin_requests/$(b + '_' + a))
+          && get(/databases/$(database)/documents/pin_requests/$(b + '_' + a)).data.status in ['PENDING', 'ACCEPTED']);
+    }
+
+    function canMessagePairAfter(a, b) {
+      return (a < b
+          && existsAfter(/databases/$(database)/documents/pin_requests/$(a + '_' + b))
+          && getAfter(/databases/$(database)/documents/pin_requests/$(a + '_' + b)).data.status in ['PENDING', 'ACCEPTED'])
+        || (b < a
+          && existsAfter(/databases/$(database)/documents/pin_requests/$(b + '_' + a))
+          && getAfter(/databases/$(database)/documents/pin_requests/$(b + '_' + a)).data.status in ['PENDING', 'ACCEPTED']);
+    }
+
+    function areAllContactsOrSelfUpTo8(owner, lst) {
+      return isContactOrSelfAt(owner, lst, 0)
+        && isContactOrSelfAt(owner, lst, 1)
+        && isContactOrSelfAt(owner, lst, 2)
+        && isContactOrSelfAt(owner, lst, 3)
+        && isContactOrSelfAt(owner, lst, 4)
+        && isContactOrSelfAt(owner, lst, 5)
+        && isContactOrSelfAt(owner, lst, 6)
+        && isContactOrSelfAt(owner, lst, 7);
+    }
+
+    function areAllContactsUpTo5(owner, lst) {
+      return isContactOrSelfAt(owner, lst, 0)
+        && isContactOrSelfAt(owner, lst, 1)
+        && isContactOrSelfAt(owner, lst, 2)
+        && isContactOrSelfAt(owner, lst, 3)
+        && isContactOrSelfAt(owner, lst, 4);
+    }
+
+    function isChatMemberAfter(chatId) {
+      return isAuthenticated()
+        && existsAfter(/databases/$(database)/documents/chats/$(chatId))
+        && request.auth.uid in getAfter(/databases/$(database)/documents/chats/$(chatId)).data.memberIds;
+    }
+
+    function isChatMember(chatId) {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/chats/$(chatId))
+        && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.memberIds;
+    }
+
+    function isValidTypingValue(mapData, uid) {
+      return !(uid in mapData) || mapData[uid] is bool;
+    }
+
+    function isValidReactionValue(mapData, uid) {
+      return !(uid in mapData) || (mapData[uid] is string && mapData[uid].size() > 0 && mapData[uid].size() <= 16);
+    }
+
+    function isSelfOnlyMapChange(field) {
+      let diffKeys = request.resource.data.get(field, {}).diff(resource.data.get(field, {})).affectedKeys();
+      return diffKeys.hasOnly([request.auth.uid]);
+    }
+
+    function isSelfAppendOnlyOnList(field) {
+      let oldList = resource.data.get(field, []);
+      let newList = request.resource.data.get(field, []);
+      return isUniqueList(newList)
+        && !(request.auth.uid in oldList)
+        && newList.size() == oldList.size() + 1
+        && newList.toSet() == oldList.toSet().union([request.auth.uid].toSet());
+    }
+
+    function isSelfToggleOnList(field) {
+      let oldList = resource.data.get(field, []);
+      let newList = request.resource.data.get(field, []);
+      return isUniqueList(newList)
+        && (
+          (!(request.auth.uid in oldList)
+            && newList.size() == oldList.size() + 1
+            && newList.toSet() == oldList.toSet().union([request.auth.uid].toSet()))
+          ||
+          ((request.auth.uid in oldList)
+            && newList.size() == oldList.size() - 1
+            && newList.toSet() == oldList.toSet().difference([request.auth.uid].toSet()))
+        );
+    }
+
+    function areUnsendFieldsRemoved(data) {
+      return !('ciphertext' in data)
+        && !('iv' in data)
+        && !('mediaUrl' in data)
+        && !('mediaMimeType' in data)
+        && !('mediaDurationMs' in data)
+        && !('fileName' in data)
+        && !('fileSizeBytes' in data)
+        && !('replyToId' in data)
+        && !('replyToPreview' in data);
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'pin', 'displayName', 'presence', 'publicKey', 'lastSeenAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'pin', 'displayName', 'photoUrl', 'bio', 'statusText', 'statusEmoji', 'presence', 'publicKey', 'lastSeenAt', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && isValidPin(data.pin)
+        && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 80
+        && isValidOptHttpsUrl(data, 'photoUrl')
+        && isValidOptString(data, 'bio', 200)
+        && isValidOptString(data, 'statusText', 160)
+        && isValidOptString(data, 'statusEmoji', 16)
+        && data.presence in ['ONLINE', 'AWAY', 'OFFLINE']
+        && data.publicKey is string && data.publicKey.size() > 0 && data.publicKey.size() <= 512
+        && data.lastSeenAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidContactEdge(data) {
+      return data.keys().hasAll(['uid', 'pin', 'displayName', 'addedAt'])
+        && data.keys().hasOnly(['uid', 'pin', 'displayName', 'addedAt'])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && isValidPin(data.pin)
+        && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 80
+        && data.addedAt is timestamp;
+    }
+
+    function isValidChatMemberSummary(data) {
+      return data.keys().hasAll(['uid', 'pin', 'displayName', 'publicKey', 'joinedAt'])
+        && data.keys().hasOnly(['uid', 'pin', 'displayName', 'photoUrl', 'publicKey', 'joinedAt'])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && isValidPin(data.pin)
+        && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 80
+        && isValidOptHttpsUrl(data, 'photoUrl')
+        && data.publicKey is string && data.publicKey.size() > 0 && data.publicKey.size() <= 512
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll(['uid', 'email', 'pin', 'disappearingDefaultSeconds', 'readReceiptsEnabled', 'typingIndicatorsEnabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'pin', 'disappearingDefaultSeconds', 'readReceiptsEnabled', 'typingIndicatorsEnabled', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && isValidEmail(data.email)
+        && isValidPin(data.pin)
+        && data.disappearingDefaultSeconds is int && data.disappearingDefaultSeconds >= 0 && data.disappearingDefaultSeconds <= 604800
+        && data.readReceiptsEnabled is bool
+        && data.typingIndicatorsEnabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPinDirectory(data) {
+      return data.keys().hasAll(['pin', 'uid', 'displayName', 'publicKey', 'createdAt'])
+        && data.keys().hasOnly(['pin', 'uid', 'displayName', 'publicKey', 'photoUrl', 'createdAt'])
+        && isValidPin(data.pin)
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 80
+        && data.publicKey is string && data.publicKey.size() > 0 && data.publicKey.size() <= 512
+        && isValidOptHttpsUrl(data, 'photoUrl')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPinRequest(data) {
+      return data.keys().hasAll(['id', 'fromUid', 'toUid', 'fromPin', 'toPin', 'fromName', 'toName', 'note', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'fromUid', 'toUid', 'fromPin', 'toPin', 'fromName', 'toName', 'note', 'status', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.fromUid is string && data.fromUid.size() > 0 && data.fromUid.size() <= 128
+        && data.toUid is string && data.toUid.size() > 0 && data.toUid.size() <= 128
+        && data.fromUid != data.toUid
+        && isValidPin(data.fromPin)
+        && isValidPin(data.toPin)
+        && data.fromName is string && data.fromName.size() > 0 && data.fromName.size() <= 80
+        && data.toName is string && data.toName.size() > 0 && data.toName.size() <= 80
+        && data.note is string && data.note.size() <= 200
+        && data.status in ['PENDING', 'ACCEPTED', 'DECLINED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChat(data) {
+      return data.keys().hasAll(['id', 'type', 'title', 'memberIds', 'adminIds', 'createdBy', 'lastMessageText', 'lastMessageSenderId', 'lastMessageType', 'lastMessageAt', 'disappearingSeconds', 'typingMap', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'type', 'title', 'memberIds', 'adminIds', 'createdBy', 'lastMessageText', 'lastMessageSenderId', 'lastMessageType', 'lastMessageAt', 'disappearingSeconds', 'pinnedMessageId', 'pinnedMessagePreview', 'typingMap', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.type in ['DIRECT', 'GROUP']
+        && data.title is string && data.title.size() <= 80
+        && data.memberIds is list && data.memberIds.size() >= 1 && data.memberIds.size() <= 8 && isUniqueList(data.memberIds)
+        && (data.type != 'DIRECT' || data.memberIds.size() == 2)
+        && data.adminIds is list && data.adminIds.size() >= 1 && data.adminIds.size() <= 8 && isUniqueList(data.adminIds)
+        && data.adminIds.toSet().difference(data.memberIds.toSet()).size() == 0
+        && data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() <= 128
+        && data.lastMessageText is string && data.lastMessageText.size() <= 240
+        && data.lastMessageSenderId is string && data.lastMessageSenderId.size() <= 128
+        && data.lastMessageType in ['TEXT', 'VOICE', 'IMAGE', 'VIDEO', 'FILE', 'PING', 'SYSTEM']
+        && data.lastMessageAt is timestamp
+        && data.disappearingSeconds is int && data.disappearingSeconds >= 0 && data.disappearingSeconds <= 604800
+        && isValidOptString(data, 'pinnedMessageId', 128)
+        && isValidOptString(data, 'pinnedMessagePreview', 200)
+        && data.typingMap is map && data.typingMap.size() <= 8
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['id', 'chatId', 'senderId', 'senderName', 'type', 'body', 'isEncrypted', 'reactions', 'deliveredTo', 'readBy', 'starredBy', 'isEdited', 'isDeleted', 'expiresAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'chatId', 'senderId', 'senderName', 'type', 'body', 'ciphertext', 'iv', 'isEncrypted', 'replyToId', 'replyToPreview', 'mediaUrl', 'mediaMimeType', 'mediaDurationMs', 'fileName', 'fileSizeBytes', 'reactions', 'deliveredTo', 'readBy', 'starredBy', 'isEdited', 'isDeleted', 'expiresAt', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.chatId is string && data.chatId.size() > 0 && data.chatId.size() <= 128
+        && data.senderId is string && data.senderId.size() > 0 && data.senderId.size() <= 128
+        && data.senderName is string && data.senderName.size() > 0 && data.senderName.size() <= 80
+        && data.type in ['TEXT', 'VOICE', 'IMAGE', 'VIDEO', 'FILE', 'PING', 'SYSTEM']
+        && data.body is string && data.body.size() <= 4000
+        && isValidOptString(data, 'ciphertext', 8000)
+        && isValidOptString(data, 'iv', 128)
+        && data.isEncrypted is bool
+        && (data.isEncrypted == false || (data.get('ciphertext', '') is string && data.get('ciphertext', '').size() > 0 && data.get('iv', '') is string && data.get('iv', '').size() > 0))
+        && isValidOptString(data, 'replyToId', 128)
+        && isValidOptString(data, 'replyToPreview', 240)
+        && isValidOptHttpsUrl(data, 'mediaUrl')
+        && isValidOptString(data, 'mediaMimeType', 120)
+        && isValidOptInt(data, 'mediaDurationMs', 0, 3600000)
+        && isValidOptString(data, 'fileName', 200)
+        && isValidOptInt(data, 'fileSizeBytes', 0, 104857600)
+        && data.reactions is map && data.reactions.size() <= 32
+        && data.deliveredTo is list && data.deliveredTo.size() <= 32 && isUniqueList(data.deliveredTo)
+        && data.readBy is list && data.readBy.size() <= 32 && isUniqueList(data.readBy)
+        && data.starredBy is list && data.starredBy.size() <= 32 && isUniqueList(data.starredBy)
+        && data.isEdited is bool
+        && data.isDeleted is bool
+        && data.expiresAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStatusUpdate(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'ownerName', 'ownerPin', 'text', 'moodEmoji', 'accentHex', 'visibleTo', 'likedBy', 'createdAt', 'expiresAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'ownerName', 'ownerPin', 'text', 'moodEmoji', 'accentHex', 'visibleTo', 'likedBy', 'createdAt', 'expiresAt'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.ownerName is string && data.ownerName.size() > 0 && data.ownerName.size() <= 80
+        && isValidPin(data.ownerPin)
+        && data.text is string && data.text.size() <= 280
+        && data.moodEmoji is string && data.moodEmoji.size() <= 16
+        && isValidHexColor(data.accentHex)
+        && data.visibleTo is list && data.visibleTo.size() >= 1 && data.visibleTo.size() <= 8 && isUniqueList(data.visibleTo)
+        && data.likedBy is list && data.likedBy.size() <= 8 && isUniqueList(data.likedBy)
+        && data.createdAt is timestamp
+        && data.expiresAt is timestamp;
+    }
+
+    function isValidCallLog(data) {
+      return data.keys().hasAll(['id', 'callerId', 'calleeIds', 'participantIds', 'callType', 'status', 'durationSeconds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'callerId', 'calleeIds', 'participantIds', 'callType', 'status', 'durationSeconds', 'answeredAt', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.callerId is string && data.callerId.size() > 0 && data.callerId.size() <= 128
+        && data.calleeIds is list && data.calleeIds.size() == 1 && isUniqueList(data.calleeIds)
+        && !(data.callerId in data.calleeIds)
+        && data.participantIds is list && data.participantIds.size() == 2 && isUniqueList(data.participantIds)
+        && data.participantIds.toSet() == data.calleeIds.toSet().union([data.callerId].toSet())
+        && data.callType in ['AUDIO', 'VIDEO']
+        && data.status in ['RINGING', 'ACTIVE', 'ENDED', 'MISSED', 'DECLINED']
+        && data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 604800
+        && (!('answeredAt' in data) || data.answeredAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCallSignal(data) {
+      return data.keys().hasAll(['id', 'senderId', 'type', 'createdAt'])
+        && data.keys().hasOnly(['id', 'senderId', 'type', 'sdp', 'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.senderId is string && data.senderId.size() > 0 && data.senderId.size() <= 128
+        && data.type in ['OFFER', 'ANSWER', 'ICE']
+        && data.createdAt is timestamp
+        && (
+          (data.type in ['OFFER', 'ANSWER']
+            && 'sdp' in data && data.sdp is string && data.sdp.size() > 0 && data.sdp.size() <= 32768
+            && !('candidate' in data) && !('sdpMid' in data) && !('sdpMLineIndex' in data))
+          || (data.type == 'ICE'
+            && 'candidate' in data && data.candidate is string && data.candidate.size() > 0 && data.candidate.size() <= 2048
+            && (!('sdpMid' in data) || (data.sdpMid is string && data.sdpMid.size() <= 64))
+            && (!('sdpMLineIndex' in data) || (data.sdpMLineIndex is int && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 32))
+            && !('sdp' in data))
+        );
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId)
+        || (isAuthenticated() && isAcceptedContact(request.auth.uid, userId));
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidUser(request.resource.data)
+        && request.resource.data.uid == userId
+        && request.resource.data.lastSeenAt <= request.time
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && getAfter(/databases/$(database)/documents/pin_directory/$(request.resource.data.pin)).data.uid == userId
+        && getAfter(/databases/$(database)/documents/pin_directory/$(request.resource.data.pin)).data.displayName == request.resource.data.displayName
+        && getAfter(/databases/$(database)/documents/pin_directory/$(request.resource.data.pin)).data.publicKey == request.resource.data.publicKey
+        && getAfter(/databases/$(database)/documents/pin_directory/$(request.resource.data.pin)).data.get('photoUrl', '') == request.resource.data.get('photoUrl', '')
+        && getAfter(/databases/$(database)/documents/users_private/$(userId)).data.pin == request.resource.data.pin;
+      allow update: if isOwner(userId)
+        && isValidUser(request.resource.data)
+        && areImmutableFieldsUnchanged(['uid', 'pin', 'createdAt'])
+        && request.resource.data.lastSeenAt <= request.time
+        && request.resource.data.updatedAt == request.time
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['displayName', 'publicKey', 'photoUrl'])
+          || (getAfter(/databases/$(database)/documents/pin_directory/$(resource.data.pin)).data.displayName == request.resource.data.displayName
+            && getAfter(/databases/$(database)/documents/pin_directory/$(resource.data.pin)).data.publicKey == request.resource.data.publicKey
+            && getAfter(/databases/$(database)/documents/pin_directory/$(resource.data.pin)).data.get('photoUrl', '') == request.resource.data.get('photoUrl', '')));
+      allow delete: if false;
+
+      match /contacts/{contactUid} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidContactEdge(request.resource.data)
+          && request.resource.data.uid == contactUid
+          && contactUid != userId
+          && request.resource.data.addedAt == request.time
+          && isAcceptedContactAfter(userId, contactUid)
+          && get(/databases/$(database)/documents/pin_directory/$(request.resource.data.pin)).data.uid == contactUid;
+        allow update: if isOwner(userId)
+          && isValidContactEdge(request.resource.data)
+          && areImmutableFieldsUnchanged(['uid', 'pin', 'addedAt']);
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    match /users_private/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && request.auth.token.email_verified == true
+        && isValidUserPrivate(request.resource.data)
+        && request.resource.data.uid == userId
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && getAfter(/databases/$(database)/documents/pin_directory/$(request.resource.data.pin)).data.uid == userId;
+      allow update: if isOwner(userId)
+        && isValidUserPrivate(request.resource.data)
+        && areImmutableFieldsUnchanged(['uid', 'pin', 'email', 'createdAt'])
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+
+      match /devices/{deviceId} {
+        allow get, list: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && deviceId.matches('^[a-zA-Z0-9_-]{8,64}$')
+          && request.resource.data.keys().hasAll(['deviceId', 'token', 'platform', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['deviceId', 'token', 'platform', 'updatedAt'])
+          && request.resource.data.deviceId == deviceId
+          && request.resource.data.token is string
+          && request.resource.data.token.size() >= 20
+          && request.resource.data.token.size() <= 4096
+          && request.resource.data.platform == 'ANDROID'
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    match /pin_directory/{pin} {
+      allow get: if isAuthenticated();
+      allow list: if false;
+      allow create: if isAuthenticated()
+        && isValidPinDirectory(request.resource.data)
+        && request.resource.data.pin == pin
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && !exists(/databases/$(database)/documents/users_private/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/users_private/$(request.auth.uid)).data.pin == pin;
+      allow update: if isAuthenticated()
+        && resource.data.uid == request.auth.uid
+        && isValidPinDirectory(request.resource.data)
+        && areImmutableFieldsUnchanged(['pin', 'uid', 'createdAt'])
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.displayName == request.resource.data.displayName
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.publicKey == request.resource.data.publicKey
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('photoUrl', '') == request.resource.data.get('photoUrl', '');
+      allow delete: if false;
+    }
+
+    match /pin_requests/{requestId} {
+      allow get: if isAuthenticated()
+        && ((resource == null && requestId.split('_').size() == 2 && request.auth.uid in requestId.split('_'))
+          || (resource != null && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid)));
+      allow list: if isAuthenticated()
+        && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow create: if isAuthenticated()
+        && isValidPinRequest(request.resource.data)
+        && request.resource.data.id == requestId
+        && isCanonicalPair(requestId, request.resource.data.fromUid, request.resource.data.toUid)
+        && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.status == 'PENDING'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && get(/databases/$(database)/documents/pin_directory/$(request.resource.data.fromPin)).data.uid == request.auth.uid
+        && get(/databases/$(database)/documents/pin_directory/$(request.resource.data.fromPin)).data.displayName == request.resource.data.fromName
+        && get(/databases/$(database)/documents/pin_directory/$(request.resource.data.toPin)).data.uid == request.resource.data.toUid
+        && get(/databases/$(database)/documents/pin_directory/$(request.resource.data.toPin)).data.displayName == request.resource.data.toName;
+      allow update: if isAuthenticated()
+        && (
+          (resource.data.toUid == request.auth.uid
+            && ((resource.data.status == 'PENDING' && request.resource.data.status in ['ACCEPTED', 'DECLINED'])
+              || (resource.data.status == 'ACCEPTED' && request.resource.data.status == 'DECLINED')))
+          || (resource.data.fromUid == request.auth.uid
+            && resource.data.status == 'ACCEPTED'
+            && request.resource.data.status == 'DECLINED')
+        )
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && isValidPinRequest(request.resource.data);
+      allow delete: if isAuthenticated()
+        && resource.data.status == 'PENDING'
+        && (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid);
+    }
+
+    match /chats/{chatId} {
+      allow get: if isAuthenticated()
+        && ((resource == null && chatId.split('_').size() == 2 && request.auth.uid in chatId.split('_'))
+          || (resource != null && request.auth.uid in resource.data.memberIds));
+      allow list: if isAuthenticated()
+        && request.auth.uid in resource.data.memberIds;
+      allow create: if isAuthenticated()
+        && isValidChat(request.resource.data)
+        && request.resource.data.id == chatId
+        && request.resource.data.createdBy == request.auth.uid
+        && request.auth.uid in request.resource.data.memberIds
+        && request.auth.uid in request.resource.data.adminIds
+        && request.resource.data.typingMap.size() == 0
+        && !('pinnedMessageId' in request.resource.data)
+        && !('pinnedMessagePreview' in request.resource.data)
+        && request.resource.data.lastMessageType != 'SYSTEM'
+        && (request.resource.data.lastMessageSenderId == request.auth.uid
+          || (request.resource.data.lastMessageSenderId == ''
+            && request.resource.data.lastMessageText == ''
+            && request.resource.data.lastMessageType == 'TEXT'))
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.lastMessageAt == request.time
+        && request.resource.data.type == 'DIRECT'
+        && request.resource.data.memberIds.size() == 2
+        && request.resource.data.adminIds.size() == 2
+        && isCanonicalPair(chatId, request.resource.data.memberIds[0], request.resource.data.memberIds[1])
+        && canMessagePairAfter(request.resource.data.memberIds[0], request.resource.data.memberIds[1]);
+      allow update: if isAuthenticated()
+        && request.auth.uid in resource.data.memberIds
+        && (resource.data.type != 'DIRECT'
+          || canMessagePair(resource.data.memberIds[0], resource.data.memberIds[1]))
+        && isValidChat(request.resource.data)
+        && areImmutableFieldsUnchanged(['id', 'type', 'createdBy', 'createdAt'])
+        && request.resource.data.updatedAt == request.time
+        && (
+          (request.auth.uid in resource.data.adminIds
+            && (request.auth.uid == resource.data.createdBy
+              || !(resource.data.createdBy in resource.data.memberIds)
+              || (resource.data.createdBy in request.resource.data.memberIds
+                && resource.data.createdBy in request.resource.data.adminIds))
+            && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['lastMessageText', 'lastMessageSenderId', 'lastMessageType', 'lastMessageAt'])
+              || (request.resource.data.lastMessageSenderId == request.auth.uid && request.resource.data.lastMessageAt == request.time))
+            && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['typingMap'])
+              || (request.resource.data.typingMap.diff(resource.data.typingMap).addedKeys().hasOnly([request.auth.uid])
+                && request.resource.data.typingMap.diff(resource.data.typingMap).changedKeys().hasOnly([request.auth.uid])
+                && request.resource.data.typingMap.diff(resource.data.typingMap).removedKeys()
+                    .difference(resource.data.memberIds.toSet().difference(request.resource.data.memberIds.toSet()).union([request.auth.uid].toSet())).size() == 0
+                && isValidTypingValue(request.resource.data.typingMap, request.auth.uid)))
+            && (request.resource.data.type != 'DIRECT'
+              || areImmutableFieldsUnchanged(['memberIds', 'adminIds']))
+            && (request.resource.data.memberIds.toSet().difference(resource.data.memberIds.toSet()).size() == 0
+              || (request.resource.data.memberIds.size() <= 8
+                && request.resource.data.memberIds.size() == resource.data.memberIds.size() + 1
+                && request.resource.data.memberIds.toSet().difference(resource.data.memberIds.toSet())
+                    == [request.resource.data.memberIds[request.resource.data.memberIds.size() - 1]].toSet()
+                && isAcceptedContact(request.auth.uid, request.resource.data.memberIds[request.resource.data.memberIds.size() - 1]))))
+          || (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderId', 'lastMessageType', 'lastMessageAt', 'pinnedMessageId', 'pinnedMessagePreview', 'typingMap', 'disappearingSeconds', 'updatedAt'])
+            && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['disappearingSeconds']) || resource.data.type == 'DIRECT')
+            && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['lastMessageText', 'lastMessageSenderId', 'lastMessageType', 'lastMessageAt'])
+              || (request.resource.data.lastMessageType != 'SYSTEM'
+                && request.resource.data.lastMessageSenderId == request.auth.uid
+                && request.resource.data.lastMessageAt == request.time))
+            && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['typingMap'])
+              || (isSelfOnlyMapChange('typingMap') && isValidTypingValue(request.resource.data.typingMap, request.auth.uid)))
+          )
+          || (
+            resource.data.type == 'GROUP'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds', 'adminIds', 'typingMap', 'updatedAt'])
+            && request.resource.data.memberIds.toSet() == resource.data.memberIds.toSet().difference([request.auth.uid].toSet())
+            && request.resource.data.adminIds.toSet() == resource.data.adminIds.toSet().difference([request.auth.uid].toSet())
+            && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['typingMap'])
+              || (isSelfOnlyMapChange('typingMap') && !(request.auth.uid in request.resource.data.typingMap)))
+          )
+        );
+      allow delete: if isAuthenticated()
+        && resource.data.type == 'GROUP'
+        && request.auth.uid in resource.data.memberIds
+        && (resource.data.createdBy == request.auth.uid
+          || (!(resource.data.createdBy in resource.data.memberIds)
+            && request.auth.uid in resource.data.adminIds));
+
+      match /members/{memberUid} {
+        allow get, list: if isChatMember(chatId);
+        allow create: if isChatMemberAfter(chatId)
+          && isValidChatMemberSummary(request.resource.data)
+          && request.resource.data.uid == memberUid
+          && request.resource.data.joinedAt == request.time
+          && get(/databases/$(database)/documents/pin_directory/$(request.resource.data.pin)).data.uid == memberUid
+          && get(/databases/$(database)/documents/pin_directory/$(request.resource.data.pin)).data.displayName == request.resource.data.displayName
+          && get(/databases/$(database)/documents/pin_directory/$(request.resource.data.pin)).data.publicKey == request.resource.data.publicKey
+          && get(/databases/$(database)/documents/pin_directory/$(request.resource.data.pin)).data.get('photoUrl', '') == request.resource.data.get('photoUrl', '')
+          && (memberUid == request.auth.uid
+            || (request.auth.uid in getAfter(/databases/$(database)/documents/chats/$(chatId)).data.adminIds
+              && memberUid in getAfter(/databases/$(database)/documents/chats/$(chatId)).data.memberIds));
+        allow update: if isChatMember(chatId)
+          && memberUid == request.auth.uid
+          && isValidChatMemberSummary(request.resource.data)
+          && areImmutableFieldsUnchanged(['uid', 'pin', 'joinedAt'])
+          && get(/databases/$(database)/documents/pin_directory/$(request.resource.data.pin)).data.displayName == request.resource.data.displayName
+          && get(/databases/$(database)/documents/pin_directory/$(request.resource.data.pin)).data.publicKey == request.resource.data.publicKey
+          && get(/databases/$(database)/documents/pin_directory/$(request.resource.data.pin)).data.get('photoUrl', '') == request.resource.data.get('photoUrl', '');
+        allow delete: if isChatMember(chatId)
+          && (memberUid == request.auth.uid
+            || request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.adminIds)
+          && (!existsAfter(/databases/$(database)/documents/chats/$(chatId))
+            || !(memberUid in getAfter(/databases/$(database)/documents/chats/$(chatId)).data.memberIds));
+      }
+
+      match /messages/{messageId} {
+        allow get, list: if isChatMember(chatId)
+          && resource.data.expiresAt > request.time;
+        allow create: if isChatMemberAfter(chatId)
+          && (getAfter(/databases/$(database)/documents/chats/$(chatId)).data.type != 'DIRECT'
+            || canMessagePairAfter(
+              getAfter(/databases/$(database)/documents/chats/$(chatId)).data.memberIds[0],
+              getAfter(/databases/$(database)/documents/chats/$(chatId)).data.memberIds[1]))
+          && isValidMessage(request.resource.data)
+          && request.resource.data.id == messageId
+          && request.resource.data.chatId == chatId
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.senderName == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.displayName
+          && (request.resource.data.isEncrypted == true
+            || (request.resource.data.type != 'TEXT' || request.resource.data.body.size() > 0))
+          && (request.resource.data.isEncrypted == true
+            || (!('ciphertext' in request.resource.data) && !('iv' in request.resource.data)))
+          && (request.resource.data.type != 'SYSTEM'
+            || request.auth.uid in getAfter(/databases/$(database)/documents/chats/$(chatId)).data.adminIds)
+          && request.resource.data.deliveredTo.size() == 0
+          && request.resource.data.readBy.size() == 0
+          && request.resource.data.starredBy.size() == 0
+          && request.resource.data.reactions.size() == 0
+          && request.resource.data.isEdited == false
+          && request.resource.data.isDeleted == false
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && (
+            (getAfter(/databases/$(database)/documents/chats/$(chatId)).data.disappearingSeconds == 0
+              && request.resource.data.expiresAt == timestamp.date(9999, 12, 31))
+            || (getAfter(/databases/$(database)/documents/chats/$(chatId)).data.disappearingSeconds > 0
+              && request.resource.data.expiresAt > request.time
+              && request.resource.data.expiresAt <= request.time + duration.value(getAfter(/databases/$(database)/documents/chats/$(chatId)).data.disappearingSeconds, 's'))
+          );
+        allow update: if isChatMember(chatId)
+          && (get(/databases/$(database)/documents/chats/$(chatId)).data.type != 'DIRECT'
+            || canMessagePair(
+              get(/databases/$(database)/documents/chats/$(chatId)).data.memberIds[0],
+              get(/databases/$(database)/documents/chats/$(chatId)).data.memberIds[1]))
+          && isValidMessage(request.resource.data)
+          && areImmutableFieldsUnchanged(['id', 'chatId', 'senderId', 'senderName', 'type', 'createdAt', 'expiresAt'])
+          && (
+            (resource.data.senderId == request.auth.uid
+              && resource.data.isDeleted == false
+              && resource.data.expiresAt > request.time
+              && request.resource.data.isDeleted == false
+              && request.resource.data.isEdited == true
+              && (request.resource.data.isEncrypted == true
+                || (request.resource.data.body.size() > 0 && !('ciphertext' in request.resource.data) && !('iv' in request.resource.data)))
+              && (request.resource.data.isEncrypted == false
+                || request.resource.data.iv != resource.data.iv)
+              && request.resource.data.updatedAt == request.time
+              && areImmutableFieldsUnchanged(['isEncrypted'])
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['body', 'ciphertext', 'iv', 'isEdited', 'updatedAt']))
+            || (resource.data.senderId == request.auth.uid
+              && resource.data.isDeleted == false
+              && request.resource.data.isDeleted == true
+              && request.resource.data.body == ''
+              && request.resource.data.isEncrypted == false
+              && areUnsendFieldsRemoved(request.resource.data)
+              && request.resource.data.updatedAt == request.time
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['body', 'ciphertext', 'iv', 'isEncrypted', 'mediaUrl', 'mediaMimeType', 'mediaDurationMs', 'fileName', 'fileSizeBytes', 'replyToId', 'replyToPreview', 'isDeleted', 'updatedAt']))
+            || (
+              (resource.data.isDeleted == true || resource.data.expiresAt <= request.time)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['starredBy'])
+              && request.auth.uid in resource.data.starredBy
+              && request.resource.data.starredBy.toSet() == resource.data.starredBy.toSet().difference([request.auth.uid].toSet())
+            )
+            || (
+              resource.data.isDeleted == false
+              && resource.data.expiresAt > request.time
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deliveredTo', 'readBy', 'starredBy', 'reactions'])
+              && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['deliveredTo'])
+                || (resource.data.senderId != request.auth.uid && isSelfAppendOnlyOnList('deliveredTo')))
+              && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['readBy'])
+                || (resource.data.senderId != request.auth.uid && isSelfAppendOnlyOnList('readBy')))
+              && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['starredBy']) || isSelfToggleOnList('starredBy'))
+              && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['reactions'])
+                || (isSelfOnlyMapChange('reactions') && isValidReactionValue(request.resource.data.reactions, request.auth.uid)))
+            )
+          );
+        allow delete: if isChatMember(chatId)
+          && (resource.data.senderId == request.auth.uid
+            || (get(/databases/$(database)/documents/chats/$(chatId)).data.type == 'GROUP'
+              && !existsAfter(/databases/$(database)/documents/chats/$(chatId))
+              && (get(/databases/$(database)/documents/chats/$(chatId)).data.createdBy == request.auth.uid
+                || (!(get(/databases/$(database)/documents/chats/$(chatId)).data.createdBy in get(/databases/$(database)/documents/chats/$(chatId)).data.memberIds)
+                  && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.adminIds))));
+      }
+    }
+
+    match /status_updates/{updateId} {
+      allow get, list: if isAuthenticated()
+        && (resource.data.ownerId == request.auth.uid
+          || (request.auth.uid in resource.data.visibleTo && resource.data.expiresAt > request.time));
+      allow create: if isAuthenticated()
+        && isValidStatusUpdate(request.resource.data)
+        && request.resource.data.id == updateId
+        && request.resource.data.ownerId == request.auth.uid
+        && request.auth.uid in request.resource.data.visibleTo
+        && request.resource.data.likedBy.size() == 0
+        && request.resource.data.ownerPin == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.pin
+        && request.resource.data.ownerName == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.displayName
+        && areAllContactsOrSelfUpTo8(request.auth.uid, request.resource.data.visibleTo)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.expiresAt > request.time
+        && request.resource.data.expiresAt <= request.time + duration.value(24, 'h');
+      allow update: if isAuthenticated()
+        && isValidStatusUpdate(request.resource.data)
+        && areImmutableFieldsUnchanged(['id', 'ownerId', 'ownerPin', 'ownerName', 'createdAt', 'expiresAt'])
+        && resource.data.expiresAt > request.time
+        && (
+          (resource.data.ownerId == request.auth.uid
+            && areImmutableFieldsUnchanged(['likedBy'])
+            && request.auth.uid in request.resource.data.visibleTo
+            && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['visibleTo'])
+              || areAllContactsOrSelfUpTo8(request.auth.uid, request.resource.data.visibleTo)))
+          || (
+            resource.data.ownerId != request.auth.uid
+            && request.auth.uid in resource.data.visibleTo
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likedBy'])
+            && isSelfToggleOnList('likedBy')
+          )
+        );
+      allow delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /call_logs/{callId} {
+      allow get, list: if isAuthenticated()
+        && request.auth.uid in resource.data.participantIds;
+      allow create: if isAuthenticated()
+        && isValidCallLog(request.resource.data)
+        && request.resource.data.id == callId
+        && request.resource.data.callerId == request.auth.uid
+        && request.resource.data.status == 'RINGING'
+        && request.resource.data.durationSeconds == 0
+        && !('answeredAt' in request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && areAllContactsUpTo5(request.auth.uid, request.resource.data.calleeIds);
+      allow update: if isAuthenticated()
+        && request.auth.uid in resource.data.participantIds
+        && isValidCallLog(request.resource.data)
+        && areImmutableFieldsUnchanged(['id', 'callerId', 'calleeIds', 'participantIds', 'callType', 'createdAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'durationSeconds', 'answeredAt', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && (
+          (resource.data.status == 'RINGING'
+            && request.resource.data.status in ['ACTIVE', 'DECLINED']
+            && request.auth.uid in resource.data.calleeIds
+            && request.resource.data.durationSeconds == 0
+            && (request.resource.data.status != 'ACTIVE'
+              || (!('answeredAt' in resource.data) && 'answeredAt' in request.resource.data && request.resource.data.answeredAt == request.time))
+            && (request.resource.data.status != 'DECLINED' || !('answeredAt' in request.resource.data)))
+          || (resource.data.status == 'RINGING'
+            && request.resource.data.status in ['MISSED', 'ENDED']
+            && request.auth.uid == resource.data.callerId
+            && request.resource.data.durationSeconds == 0
+            && !('answeredAt' in request.resource.data))
+          || (resource.data.status == 'ACTIVE'
+            && request.resource.data.status == 'ENDED'
+            && areImmutableFieldsUnchanged(['answeredAt'])
+            && 'answeredAt' in resource.data
+            && request.resource.data.durationSeconds >= 0
+            && request.resource.data.durationSeconds <= (request.time.toMillis() - resource.data.answeredAt.toMillis()) / 1000)
+        );
+      allow delete: if isAuthenticated()
+        && resource.data.callerId == request.auth.uid
+        && resource.data.status in ['ENDED', 'MISSED', 'DECLINED'];
+
+      match /signals/{signalId} {
+        allow get, list: if isAuthenticated()
+          && exists(/databases/$(database)/documents/call_logs/$(callId))
+          && request.auth.uid in get(/databases/$(database)/documents/call_logs/$(callId)).data.participantIds;
+        allow create: if isAuthenticated()
+          && isValidCallSignal(request.resource.data)
+          && request.resource.data.id == signalId
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && exists(/databases/$(database)/documents/call_logs/$(callId))
+          && request.auth.uid in get(/databases/$(database)/documents/call_logs/$(callId)).data.participantIds
+          && get(/databases/$(database)/documents/call_logs/$(callId)).data.status in ['RINGING', 'ACTIVE']
+          && get(/databases/$(database)/documents/call_logs/$(callId)).data.calleeIds.size() == 1
+          && isAcceptedContact(
+            get(/databases/$(database)/documents/call_logs/$(callId)).data.callerId,
+            get(/databases/$(database)/documents/call_logs/$(callId)).data.calleeIds[0]
+          )
+          && (
+            (request.resource.data.type == 'OFFER'
+              && signalId == 'offer'
+              && request.auth.uid == get(/databases/$(database)/documents/call_logs/$(callId)).data.callerId)
+            || (request.resource.data.type == 'ANSWER'
+              && signalId == 'answer'
+              && request.auth.uid in get(/databases/$(database)/documents/call_logs/$(callId)).data.calleeIds)
+            || (request.resource.data.type == 'ICE'
+              && signalId != 'offer'
+              && signalId != 'answer'
+              && signalId.matches('^ice_' + request.auth.uid + '_([0-9]|[1-4][0-9])$'))
+          );
+        allow update: if false;
+        allow delete: if isAuthenticated()
+          && exists(/databases/$(database)/documents/call_logs/$(callId))
+          && request.auth.uid in get(/databases/$(database)/documents/call_logs/$(callId)).data.participantIds
+          && get(/databases/$(database)/documents/call_logs/$(callId)).data.status in ['ENDED', 'MISSED', 'DECLINED'];
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

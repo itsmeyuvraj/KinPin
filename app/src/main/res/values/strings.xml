@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">KinPin</string>
+    <string name="app_tagline">Private circle. Permanent PIN.</string>
+    <string name="firestore_database_id">kinpin-db</string>
+    <string name="default_web_client_id_override">128837262198-qq8qlsimbf2sqlgbckob7g4tfp6c9ofh.apps.googleusercontent.com</string>
+</resources>
