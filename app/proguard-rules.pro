@@ -1,5 +1,5 @@
 # KinPin ProGuard / R8 Rules
--keep class com.kinpin.messenger.domain.model.** { *; }
+-keep class com.yuvraj.messaging.kinpin.domain.model.** { *; }
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
 # Credential Manager & Google Sign-In

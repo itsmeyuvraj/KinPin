@@ -7,26 +7,42 @@
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:128837262198:android:179ad07801cb856489b857",
+        "mobilesdk_app_id": "1:128837262198:android:77e0648c05e4297389b857",
         "android_client_info": {
-          "package_name": "com.kinpin.messenger"
+          "package_name": "com.yuvraj.messaging.kinpin"
         }
       },
       "oauth_client": [
         {
-          "client_id": "128837262198-5ghr128isp6pv6e0qcf9b4o2gaefn48b.apps.googleusercontent.com",
+          "client_id": "128837262198-hcigh7676mbv1sku1r6s7k9h05ruucqh.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
-            "package_name": "com.kinpin.messenger",
-            "certificate_hash": "dad40c3941e34afeb4c9f43c0eb00ddf31bf67aa"
+            "package_name": "com.yuvraj.messaging.kinpin",
+            "certificate_hash": "ccaea3faba86184b218481cc86d798912442831a"
           }
         },
         {
-          "client_id": "128837262198-5gmcqmchipeslmedaa4l7qat6uluum8t.apps.googleusercontent.com",
+          "client_id": "128837262198-ru2sf4uv95rsa768p1tlvgac2ath3n4t.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
-            "package_name": "com.kinpin.messenger",
-            "certificate_hash": "540eafbe15c25eb0c205cf120becbef00191e5a9"
+            "package_name": "com.yuvraj.messaging.kinpin",
+            "certificate_hash": "c89b45375fe4b5e73859645d7816c824d9b04274"
+          }
+        },
+        {
+          "client_id": "128837262198-ru3mtonrh2ugiq4c1ctkmbe2ji7e4sri.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.yuvraj.messaging.kinpin",
+            "certificate_hash": "dc03696145df9324bf98e2c703f6aec126f2af9c"
+          }
+        },
+        {
+          "client_id": "128837262198-ugv4rhd0htetok1ugnl2lr4m4pbl6qe6.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.yuvraj.messaging.kinpin",
+            "certificate_hash": "ab67d235428befb18f10ca4c4b3d381746ef62b9"
           }
         },
         {

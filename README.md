@@ -32,7 +32,7 @@ Inspired by **BlackBerry Messenger (BBM)**, KinPin is strictly for close people 
 ## Firebase Backend
 
 - **Project ID**: `elliptical-ally-84flp`
-- **Android App**: `com.kinpin.messenger` (`app/google-services.json` included)
+- **Android App**: `com.yuvraj.messaging.kinpin` (`app/google-services.json` included)
 - **Firestore Database**: `kinpin-db` (Enterprise, `asia-southeast1`, real-time enabled)
 - **Security Rules**: Audited to **4/5** and released to `cloud.firestore/kinpin-db` (source at `../firestore.rules`)
 
@@ -41,7 +41,7 @@ Inspired by **BlackBerry Messenger (BBM)**, KinPin is strictly for close people 
    ```bash
    keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android
    ```
-2. Add the SHA-1 fingerprint under **Firebase Console → Project Settings → Your apps → KinPin (`com.kinpin.messenger`)**.
+2. Add the SHA-1 fingerprint under **Firebase Console → Project Settings → Your apps → KinPin (`com.yuvraj.messaging.kinpin`)**.
 3. Re-download `google-services.json` if updated and rebuild.
 
 You can also tap **Explore Interactive Demo** on the sign-in screen to test every UI flow and animation immediately offline.

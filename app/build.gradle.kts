@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -6,13 +8,13 @@ plugins {
 }
 
 android {
-    namespace = "com.kinpin.messenger"
-    compileSdk = 35
+    namespace = "com.yuvraj.messaging.kinpin"
+    compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.kinpin.messenger"
+        applicationId = "com.yuvraj.messaging.kinpin"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 30002
         versionName = (project.findProperty("appVersionName") as? String) ?: "0.3.0-alpha.2"
 
@@ -22,22 +24,32 @@ android {
         }
     }
 
-    val ciKeystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
-    val ciKeystorePass = System.getenv("SIGNING_KEYSTORE_PASSWORD")
-    val ciKeyAlias = System.getenv("SIGNING_KEY_ALIAS")
-    val ciKeyPass = System.getenv("SIGNING_KEY_PASSWORD")
-    val hasPersistentSigning = !ciKeystorePath.isNullOrBlank() &&
-        !ciKeystorePass.isNullOrBlank() &&
-        !ciKeyAlias.isNullOrBlank() &&
-        !ciKeyPass.isNullOrBlank()
+    val keystorePropsFile = rootProject.file("keystore.properties")
+    val keystoreProps = Properties().apply {
+        if (keystorePropsFile.exists()) {
+            keystorePropsFile.inputStream().use { load(it) }
+        }
+    }
+    val signingKeystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
+        ?: keystoreProps.getProperty("storeFile")
+    val signingKeystorePass = System.getenv("SIGNING_KEYSTORE_PASSWORD")
+        ?: keystoreProps.getProperty("storePassword")
+    val signingKeyAlias = System.getenv("SIGNING_KEY_ALIAS")
+        ?: keystoreProps.getProperty("keyAlias")
+    val signingKeyPass = System.getenv("SIGNING_KEY_PASSWORD")
+        ?: keystoreProps.getProperty("keyPassword")
+    val hasPersistentSigning = !signingKeystorePath.isNullOrBlank() &&
+        !signingKeystorePass.isNullOrBlank() &&
+        !signingKeyAlias.isNullOrBlank() &&
+        !signingKeyPass.isNullOrBlank()
 
     signingConfigs {
         if (hasPersistentSigning) {
             create("kinpin") {
-                storeFile = file(ciKeystorePath!!)
-                storePassword = ciKeystorePass
-                keyAlias = ciKeyAlias
-                keyPassword = ciKeyPass
+                storeFile = rootProject.file(signingKeystorePath!!)
+                storePassword = signingKeystorePass
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPass
             }
         }
     }
