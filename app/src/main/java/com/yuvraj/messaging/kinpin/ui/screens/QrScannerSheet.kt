@@ -42,7 +42,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -71,9 +70,7 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
-import com.yuvraj.messaging.kinpin.domain.pin.PinGenerator
 import com.yuvraj.messaging.kinpin.domain.qr.QrCodeGenerator
-import com.yuvraj.messaging.kinpin.ui.theme.PinMonoStyle
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -85,7 +82,6 @@ fun QrScannerSheet(
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
-    var manualPin by remember { mutableStateOf("") }
     var hasCameraPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -237,36 +233,12 @@ fun QrScannerSheet(
             }
 
             Text(
-                text = "Point at a friend's QR code or enter their 8-character PIN below.",
+                text = "Point at a friend's QR code to add them and start chatting.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
-
-            OutlinedTextField(
-                value = manualPin,
-                onValueChange = { manualPin = PinGenerator.normalize(it) },
-                label = { Text("8-character PIN") },
-                textStyle = PinMonoStyle,
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Button(
-                enabled = PinGenerator.isValid(manualPin),
-                shape = RoundedCornerShape(14.dp),
-                onClick = {
-                    onPinScanned(manualPin)
-                    onDismiss()
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-            ) {
-                Text("Add & Chat")
-            }
-            Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.height(6.dp))
         }
     }
 }
